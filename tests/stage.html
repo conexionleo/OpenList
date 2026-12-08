@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>OpenList · Escenario de revisión visual</title>
+  <style>
+    html, body { margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      width: max-content;
+      padding: 18px;
+      background: #dfe6ea;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .caption {
+      margin: 0;
+      color: #46545c;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    iframe {
+      display: block;
+      border: 0;
+      border-radius: 14px;
+      background: #ffffff;
+      box-shadow: 0 20px 50px -20px rgba(20, 40, 30, 0.45);
+    }
+  </style>
+</head>
+<body>
+  <p class="caption" id="caption">OpenList</p>
+  <iframe id="frame" title="OpenList en un tamaño de prueba"></iframe>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var params = new URLSearchParams(location.search);
+      var width = parseInt(params.get('w') || '1440', 10);
+      var height = parseInt(params.get('h') || '1000', 10);
+      var theme = params.get('theme') === 'dark' ? 'dark' : 'light';
+      var path = params.get('path') || 'index.html';
+
+      var frame = document.getElementById('frame');
+      var caption = document.getElementById('caption');
+
+      frame.width = width;
+      frame.height = height;
+      frame.style.width = width + 'px';
+      frame.style.height = height + 'px';
+      caption.textContent = 'OpenList · ' + width + '×' + height + ' · ' + theme;
+
+      /* Extrae los bloques de @media (prefers-color-scheme: dark) del CSS real
+         y los aplica como reglas normales dentro del iframe. Así la captura
+         oscura usa exactamente los mismos valores que la web. */
+      function darkBlocks(css) {
+        var marker = '@media (prefers-color-scheme: dark)';
+        var blocks = [];
+        var index = 0;
+
+        while ((index = css.indexOf(marker, index)) !== -1) {
+          var open = css.indexOf('{', index);
+          if (open === -1) break;
+
+          var depth = 0;
+          var end = -1;
+          for (var i = open; i < css.length; i += 1) {
+            if (css[i] === '{') depth += 1;
+            else if (css[i] === '}') {
+              depth -= 1;
+              if (depth === 0) { end = i; break; }
+            }
+          }
+
+          if (end === -1) break;
+          blocks.push(css.slice(open + 1, end));
+          index = end + 1;
+        }
+
+        return blocks;
+      }
+
+      frame.addEventListener('load', function () {
+        if (theme !== 'dark') return;
+
+        var doc = frame.contentDocument;
+        if (!doc) return;
+
+        fetch('../css/styles.css')
+          .then(function (response) { return response.text(); })
+          .then(function (css) {
+            var style = doc.createElement('style');
+            style.textContent = darkBlocks(css).join('\n');
+            doc.head.appendChild(style);
+          })
+          .catch(function (error) {
+            caption.textContent += ' · error: ' + error.message;
+          });
+      });
+
+      frame.src = '../' + path;
+    })();
+  </script>
+</body>
+</html>
