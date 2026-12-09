@@ -4,9 +4,10 @@
 en dos: a la izquierda el catálogo de productos ordenado por su letra inicial y, a la
 derecha, la lista definitiva de la compra.
 
-- Sin backend, sin dependencias y sin registro.
+- Sin backend propio, sin dependencias y sin registro.
 - Interfaz en español, pensada para el móvil y para el ordenador.
-- Guardado automático en el navegador.
+- Guardado automático en el navegador y, si se activa, catálogo y lista compartidos
+  entre varios dispositivos con Supabase.
 - Lista para publicar en GitHub Pages.
 
 ---
@@ -37,6 +38,9 @@ derecha, la lista definitiva de la compra.
 - **Finalizada!** al final de la lista: pide confirmación, reinicia la lista de la compra
   y conserva todos los productos en el catálogo para la próxima vez.
 - **Guardado automático** en `localStorage`: al recargar la página no se pierde nada.
+- **Sincronización opcional** entre 2, 3 o 4 dispositivos: todos ven el mismo catálogo y
+  la misma lista, y los cambios aparecen en unos segundos. El indicador de la cabecera
+  muestra **Sincronizado**, **Sincronizando…** o **Sin conexión**.
 - **Diseño adaptable** con tema claro u oscuro según el sistema.
 - **Imprimible**: se imprime solo la lista definitiva, sin catálogo ni formulario.
 
@@ -76,12 +80,70 @@ importe. El formato es español: `1,25 €`.
 Usa la impresión del navegador (`Ctrl+P`). Se ocultan el catálogo, el formulario y los
 botones; queda solo la lista definitiva con sus casillas y el total.
 
+## Compartir la compra entre dispositivos
+
+OpenList puede seguir siendo una web estática en GitHub Pages y guardar el catálogo y la
+lista en **Supabase**, para que varios móviles o un móvil y un ordenador trabajen sobre
+los mismos datos. Es opcional: si no se configura, la app funciona como siempre, solo en
+ese navegador.
+
+### 1. Crear el proyecto en Supabase
+
+1. Entra en [supabase.com](https://supabase.com) y crea un proyecto gratuito.
+2. Abre **SQL Editor → New query**, pega el contenido de `supabase/setup.sql` y pulsa
+   **Run**. Crea la tabla `openlist_shared`, el trigger de fecha y los permisos.
+
+### 2. Configurar `js/config.js`
+
+En **Settings → API** copia la **Project URL** y la clave pública **anon**:
+
+```js
+window.OPENLIST_CONFIG = {
+  url: 'https://TU-PROYECTO.supabase.co',
+  key: 'TU-CLAVE-ANON',
+  room: 'casa'
+};
+```
+
+- `room` es el nombre del espacio compartido. Cambia `casa` por uno propio si quieres
+  separarte de otras instalaciones del mismo proyecto.
+- La clave `anon` es pública y está pensada para usarse en el navegador. No uses la clave
+  `service_role`.
+- La primera vez, si la fila remota ya tiene productos, esos productos mandan; si está
+  vacía, se sube el catálogo que ya tuvieras en ese dispositivo.
+
+### 3. Subir a GitHub Pages
+
+Sube también `js/sync.js`, `js/config.js` y `supabase/setup.sql`. Todos los dispositivos
+que abran la misma URL usarán la misma `room` y verán el mismo catálogo y la misma lista.
+
+### Cómo funciona
+
+- Los cambios se guardan primero en el navegador (`openlist.v2`) y se envían a Supabase
+  con un pequeño retardo.
+- Cada dispositivo consulta si hay cambios cada ~3 segundos y también al volver a la
+  pestaña o recuperar la conexión.
+- La fusión es por campo: si un móvil cambia la cantidad y otro el precio, se conservan
+  los dos cambios. Si ambos cambian lo mismo, gana el cambio local de ese dispositivo y
+  el otro se actualiza al siguiente sondeo.
+- Los borrados se respetan.
+- La última copia sincronizada se guarda en `openlist.syncBase.v1` para poder fusionar.
+- Si no hay conexión, se sigue guardando en local y se reintenta automáticamente.
+
+> Es una lista doméstica sin cuentas: cualquiera que tenga la URL y la clave pública puede
+> leer y editar la sala. No la uses para datos sensibles.
+
 ## Privacidad y datos
 
-Todo se guarda en el **almacenamiento local del navegador** con la clave `openlist.v2`.
-No hay servidor, no hay cuentas y no se envía nada a internet. Si borras los datos del
-sitio o usas el modo privado, la lista puede perderse. El indicador **Guardado** de la
-cabecera avisa si el navegador no permite guardar.
+- **Modo local (sin configurar Supabase):** todo se guarda en el **almacenamiento local
+  del navegador** con la clave `openlist.v2`. No hay servidor ni cuentas y no se envía
+  nada a internet.
+- **Modo compartido:** además de guardarse en el navegador, el catálogo y la lista se
+  envían a tu proyecto de Supabase y los reciben los dispositivos de la misma `room`.
+- Si borras los datos del sitio o usas el modo privado, la copia local puede perderse; el
+  siguiente sondeo la recupera si hay conexión y la fila compartida tiene datos.
+- El indicador de la cabecera avisa si el navegador no permite guardar o si no hay
+  conexión.
 
 La versión anterior guardaba todo en `openlist.v1` y no tenía catálogo. Al abrir esta
 versión, los productos antiguos se migran automáticamente a `openlist.v2` y pasan a la
@@ -93,10 +155,13 @@ lista definitiva, conservando su estado de comprado.
 index.html                 pantalla partida, índice de letras, formulario y plantillas
 css/styles.css             split 50/50, catálogo, lista, container queries y temas
 js/list.js                 lógica pura: letras, catálogo, lista, totales y migración
-js/app.js                  interfaz, eventos, filtros y localStorage
+js/sync.js                 cliente Supabase, fusión de cambios y control de versiones
+js/config.js               URL, clave anon y sala compartida (vacío por defecto)
+js/app.js                  interfaz, eventos, filtros, localStorage y sincronización
 assets/favicon.svg         icono
+supabase/setup.sql         tabla, trigger y permisos para Supabase
 tests/list-tests.html      ejecutor de pruebas en el navegador
-tests/list-tests.js        33 pruebas de la lógica v2
+tests/list-tests.js        50 pruebas de lógica, fusión y sincronización
 tests/stage.html           revisión visual en anchos y tema concretos
 tools/serve.ps1            servidor estático local con opción -Lan
 RESUMEN.md                 estado técnico del proyecto para retomarlo
@@ -106,8 +171,9 @@ RESUMEN.md                 estado técnico del proyecto para retomarlo
 
 Abre `tests/list-tests.html` en el navegador. Se ejecutan al cargar y muestran el
 resultado de cada prueba: letras iniciales, catálogo, lista definitiva, orden de alta,
-cantidades, precios, totales, inmutabilidad, normalización y migración desde la versión
-anterior.
+cantidades, precios, totales, inmutabilidad, normalización, migración desde la versión
+anterior, identificadores únicos, fusión de cambios entre dispositivos y sincronización
+con un Supabase simulado (incluidos dos clientes que editan a la vez).
 
 ## Servidor local
 

@@ -13,6 +13,9 @@
 
   var STORAGE_KEY = 'openlist.v2';
   var LEGACY_KEY = 'openlist.v1';
+  var SYNC_BASE_KEY = 'openlist.syncBase.v1';
+  var SYNC_POLL_MS = 3000;
+  var SYNC_PUSH_DELAY = 450;
   var FILTERS = ['all', 'pending', 'done'];
 
   var euro = new Intl.NumberFormat('es-ES', {
@@ -26,6 +29,16 @@
     letter: 'A',
     editingId: null,
     storageOk: true
+  };
+
+  var sync = {
+    enabled: false,
+    client: null,
+    base: null,
+    status: 'off',
+    pushTimer: null,
+    running: false,
+    again: false
   };
 
   var toastTimer = null;
@@ -157,7 +170,7 @@
     }
   }
 
-  function save() {
+  function persistLocal() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state.list));
       state.storageOk = true;
@@ -167,13 +180,207 @@
     updateSaveState();
   }
 
+  function save() {
+    persistLocal();
+    schedulePush();
+  }
+
   function updateSaveState() {
     if (!els.saveState) return;
-    els.saveState.classList.toggle('is-off', !state.storageOk);
-    els.saveStateText.textContent = state.storageOk ? 'Guardado' : 'Solo esta sesión';
-    els.saveState.title = state.storageOk
-      ? 'Tus productos se guardan en este navegador'
-      : 'El navegador no permite guardar: los cambios se perderán al cerrar';
+
+    var label = 'Guardado';
+    var title = 'Tus productos se guardan en este navegador';
+    var offline = false;
+    var busy = false;
+
+    if (!state.storageOk) {
+      label = 'Solo esta sesión';
+      title = 'El navegador no permite guardar: los cambios se perderán al cerrar';
+      offline = true;
+    } else if (sync.enabled) {
+      if (sync.status === 'syncing') {
+        label = 'Sincronizando…';
+        title = 'Compartiendo los cambios con los demás dispositivos';
+        busy = true;
+      } else if (sync.status === 'offline') {
+        label = 'Sin conexión';
+        title = 'No se puede conectar. Los cambios se guardan aquí y se enviarán al recuperar la conexión';
+        offline = true;
+      } else {
+        label = 'Sincronizado';
+        title = 'Catálogo y lista compartidos con los demás dispositivos';
+      }
+    }
+
+    els.saveState.classList.toggle('is-off', offline);
+    els.saveState.classList.toggle('is-busy', busy);
+    els.saveStateText.textContent = label;
+    els.saveState.title = title;
+  }
+
+  // ---------- Sincronización compartida ----------
+
+  function readSyncConfig() {
+    var config = window.OPENLIST_CONFIG;
+    if (!config || typeof config !== 'object') return null;
+
+    var url = String(config.url || '').trim();
+    var key = String(config.key || '').trim();
+    var room = String(config.room || 'casa').trim() || 'casa';
+
+    if (!url || !key) return null;
+    return { url: url, key: key, room: room };
+  }
+
+  function currentRoom() {
+    return sync.client && sync.client.room ? sync.client.room : 'casa';
+  }
+
+  function loadSyncBase(room) {
+    try {
+      var raw = localStorage.getItem(SYNC_BASE_KEY);
+      if (!raw) return null;
+
+      var stored = JSON.parse(raw);
+
+      // Formato actual: { room, doc }. Si la sala cambió, la base ya no sirve.
+      if (stored && stored.doc) {
+        if (stored.room !== room) return null;
+        return OP.normalizeList(stored.doc);
+      }
+
+      // Una base antigua sin sala se ignora: se vuelve a calcular al sincronizar.
+      return null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function saveSyncBase(room, doc) {
+    try {
+      if (doc) {
+        localStorage.setItem(SYNC_BASE_KEY, JSON.stringify({ room: room, doc: doc }));
+      } else {
+        localStorage.removeItem(SYNC_BASE_KEY);
+      }
+    } catch (error) {
+      // Si no se puede guardar la base, se seguirá fusionando con la copia en memoria.
+    }
+  }
+
+  function schedulePush() {
+    if (!sync.enabled) return;
+    clearTimeout(sync.pushTimer);
+    sync.pushTimer = setTimeout(function () {
+      sync.pushTimer = null;
+      runSync();
+    }, SYNC_PUSH_DELAY);
+  }
+
+  function runSync() {
+    if (!sync.enabled || !sync.client) return;
+
+    if (sync.running) {
+      sync.again = true;
+      return;
+    }
+
+    var OLS = window.OpenListSync;
+    if (!OLS) return;
+
+    sync.running = true;
+    sync.status = 'syncing';
+    updateSaveState();
+
+    var before = state.list;
+    var firstRun = !sync.base;
+
+    sync.client.sync(before, sync.base).then(function (result) {
+      sync.running = false;
+      sync.base = result.doc;
+      saveSyncBase(currentRoom(), result.doc);
+
+      // Conserva lo que el usuario haya cambiado mientras se sincronizaba.
+      var next = OLS.applyLocalDiff(before, state.list, result.doc);
+      var changed = !OLS.listsEqual(next, state.list);
+
+      state.list = next;
+      persistLocal();
+
+      if (changed && firstRun && state.list.items.length > 0) {
+        var counts = OP.letterCounts(state.list.items);
+        if (!counts[state.letter]) state.letter = firstUsedLetter();
+      }
+
+      if (state.editingId && !OP.findItem(state.list, state.editingId)) {
+        resetForm(true);
+      }
+
+      if (changed) renderAll();
+
+      sync.status = 'synced';
+      updateSaveState();
+
+      if (changed || sync.again) {
+        sync.again = false;
+        schedulePush();
+      }
+    }).catch(function (error) {
+      sync.running = false;
+      sync.status = 'offline';
+      updateSaveState();
+      if (window.console && console.warn) {
+        console.warn('OpenList: no se pudo sincronizar.', error && error.message);
+      }
+    });
+  }
+
+  function initSync() {
+    var config = readSyncConfig();
+    var lib = window.OpenListSync;
+
+    if (!config || !lib) {
+      sync.enabled = false;
+      updateSaveState();
+      return;
+    }
+
+    try {
+      sync.client = lib.createClient(config);
+    } catch (error) {
+      sync.enabled = false;
+      updateSaveState();
+      return;
+    }
+
+    sync.enabled = true;
+    sync.base = loadSyncBase(config.room);
+
+    // Seguridad: si la caché local se perdió pero la base sigue teniendo
+    // productos, no se interpreta como un borrado de todo. Manda el remoto.
+    if (sync.base && sync.base.items.length > 0 && state.list.items.length === 0) {
+      sync.base = null;
+    }
+
+    sync.status = 'syncing';
+    updateSaveState();
+
+    runSync();
+
+    window.setInterval(function () {
+      if (document.visibilityState === 'hidden') return;
+      runSync();
+    }, SYNC_POLL_MS);
+
+    window.addEventListener('online', function () {
+      runSync();
+    });
+    window.addEventListener('focus', function () {
+      runSync();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') runSync();
+    });
   }
 
   // ---------- Avisos ----------
@@ -301,13 +508,16 @@
       focusCatalogItem(editingId);
       toast('Cambios guardados');
     } else {
+      var newItemId = OP.newId();
       state.list = OP.addItem(state.list, {
+        id: newItemId,
         name: name,
         qty: qty,
         category: category,
         price: price
       });
-      var added = state.list.items[state.list.items.length - 1];
+      var added = OP.findItem(state.list, newItemId) ||
+        state.list.items[state.list.items.length - 1];
       addedId = added ? added.id : null;
       state.letter = OP.letterOf(name);
       save();
@@ -906,8 +1116,15 @@
     });
 
     window.addEventListener('storage', function (event) {
+      if (event.key === SYNC_BASE_KEY) {
+        if (sync.enabled) sync.base = loadSyncBase(currentRoom());
+        return;
+      }
+
       if (event.key !== STORAGE_KEY) return;
+
       state.list = readList();
+      if (sync.enabled) sync.base = loadSyncBase(currentRoom());
       if (state.editingId && !OP.findItem(state.list, state.editingId)) {
         resetForm(true);
       }
@@ -927,4 +1144,5 @@
   renderAll();
   updateSaveState();
   bindEvents();
+  initSync();
 })();

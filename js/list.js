@@ -108,6 +108,19 @@
     return { version: VERSION, nextId: 1, items: [] };
   }
 
+  /** Identificadores seguros para compartir entre dispositivos. */
+  function isValidId(value) {
+    return typeof value === 'string' && /^i[0-9a-z]{1,40}$/.test(value);
+  }
+
+  /** Identificador único basado en tiempo + aleatorio (base 36). */
+  function newId() {
+    var time = Date.now().toString(36);
+    var random = Math.random().toString(36).slice(2, 8);
+    while (random.length < 4) random += '0';
+    return 'i' + time + random;
+  }
+
   function cloneItem(item) {
     return {
       id: item.id,
@@ -154,8 +167,16 @@
     var createdAt = Number(data.createdAt);
     if (!isFinite(createdAt) || createdAt <= 0) createdAt = Date.now();
 
+    var itemId = isValidId(data.id) && !findItem(list, data.id) ? data.id : null;
+    if (!itemId) {
+      do {
+        itemId = 'i' + nextId;
+        nextId += 1;
+      } while (findItem(list, itemId));
+    }
+
     var item = {
-      id: 'i' + nextId,
+      id: itemId,
       name: name,
       qty: parseQuantity(data.qty, 1),
       category: parseCategory(data.category),
@@ -166,7 +187,7 @@
       createdAt: Math.floor(createdAt)
     };
 
-    return withItems(list, list.items.concat([item]), nextId + 1);
+    return withItems(list, list.items.concat([item]), nextId);
   }
 
   /** Actualiza el catálogo conservando estado, orden y fecha. */
@@ -388,11 +409,13 @@
       var name = sanitizeName(entry.name);
       if (!name) return;
 
-      var id = typeof entry.id === 'string' && /^i[1-9]\d*$/.test(entry.id) ? entry.id : null;
+      var id = isValidId(entry.id) ? entry.id : null;
       if (id && used[id]) id = null;
       if (id) {
         used[id] = true;
-        maxId = Math.max(maxId, parseInt(id.slice(1), 10));
+        if (/^i[1-9]\d*$/.test(id)) {
+          maxId = Math.max(maxId, parseInt(id.slice(1), 10));
+        }
       }
 
       var createdAt = Number(entry.createdAt);
@@ -433,7 +456,9 @@
 
     maxId = 0;
     Object.keys(used).forEach(function (id) {
-      maxId = Math.max(maxId, parseInt(id.slice(1), 10));
+      if (/^i[1-9]\d*$/.test(id)) {
+        maxId = Math.max(maxId, parseInt(id.slice(1), 10));
+      }
     });
 
     return {
@@ -455,6 +480,8 @@
     parseCategory: parseCategory,
     categoryById: categoryById,
     letterOf: letterOf,
+    isValidId: isValidId,
+    newId: newId,
     createList: createList,
     normalizeList: normalizeList,
     addItem: addItem,
